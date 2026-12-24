@@ -358,8 +358,11 @@ func lookupIPWithCache(hostname string) ([]net.IP, error) {
 
 // ResolveHref resolves an href relative to a base URL (currentUrl). It returns
 // the absolute URL and a boolean indicating if the URL is a safe, external
-// resource. The function checks for loopback and private IPs to prevent SSRF
-// vulnerabilities.
+// resource. To prevent SSRF, it refuses the same IP ranges as the HTTP client:
+// loopback, private, link-local (cloud metadata) and other reserved ranges.
+//
+// The check covers only this URL at this moment. A caller that fetches it with
+// another client must also check redirects and the address it connects to.
 func ResolveHref(currentUrl, href string) (string, bool) {
 	base, err := urllib.Parse(currentUrl)
 	if err != nil {
@@ -398,7 +401,7 @@ func ResolveHref(currentUrl, href string) (string, bool) {
 	}
 
 	for _, ip := range ips {
-		if ip.IsLoopback() || ip.IsPrivate() {
+		if isIPBlocked(ip, nil, nil) {
 			return fullurl, false
 		}
 	}
@@ -407,10 +410,10 @@ func ResolveHref(currentUrl, href string) (string, bool) {
 
 func IsSafe(url string) bool {
 	u, err := urllib.Parse(url)
-	u.Scheme = "http"
 	if err != nil {
 		return false
 	}
+	u.Scheme = "http"
 	_, safe := ResolveHref(u.String(), "")
 	return safe
 }

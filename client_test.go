@@ -3,7 +3,10 @@ package safeurl
 import (
 	"crypto/tls"
 	"fmt"
+	"net"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestBlockedIP(t *testing.T) {
@@ -590,6 +593,61 @@ func TestIsSafeDomainOut(t *testing.T) {
 			t.Errorf("expect %s to be %s but got %s", url, want, domain)
 			continue
 		}
+	}
+}
+
+// The URL helpers must refuse every range the HTTP client refuses to dial.
+func TestIsSafeBlockedIPs(t *testing.T) {
+	testcases := map[string]bool{
+		"http://169.254.169.254/computeMetadata/v1/": false, // cloud metadata
+		"http://[::ffff:169.254.169.254]/":           false,
+		"http://0.0.0.0/":                            false,
+		"http://100.64.0.1/":                         false,
+		"http://224.0.0.1/":                          false,
+		"http://127.0.0.1/":                          false,
+		"http://10.0.0.1/":                           false,
+		"http://8.8.8.8/":                            true,
+	}
+	for url, want := range testcases {
+		if _, safe := ResolveHref(url, ""); safe != want {
+			t.Errorf("ResolveHref: expect %s to be %v but got %v", url, want, safe)
+		}
+		if safe := IsSafe(url); safe != want {
+			t.Errorf("IsSafe: expect %s to be %v but got %v", url, want, safe)
+		}
+		if strings.Contains(url, "[") {
+			continue // IsSafeDomain rejects all IPv6 literals
+		}
+		if _, safe := IsSafeDomain(url); safe != want {
+			t.Errorf("IsSafeDomain: expect %s to be %v but got %v", url, want, safe)
+		}
+	}
+}
+
+// A public name is unsafe when any of its addresses is blocked.
+func TestIsSafeDomainResolvingToBlockedIP(t *testing.T) {
+	public, metadata := net.ParseIP("8.8.8.8"), net.ParseIP("169.254.169.254")
+	testcases := map[string]struct {
+		ips  []net.IP
+		safe bool
+	}{
+		"metadata.safeurl.test": {[]net.IP{metadata}, false},
+		"mixed.safeurl.test":    {[]net.IP{public, metadata}, false},
+		"public.safeurl.test":   {[]net.IP{public}, true},
+	}
+	for host, tc := range testcases {
+		ipLookupCacheMutex.Lock()
+		ipLookupCache[host] = &cachedLookup{ips: tc.ips, expiration: time.Now().Add(time.Minute)}
+		ipLookupCacheMutex.Unlock()
+		if _, safe := IsSafeDomain("https://" + host + "/product"); safe != tc.safe {
+			t.Errorf("expect %s to be %v but got %v", host, tc.safe, safe)
+		}
+	}
+}
+
+func TestIsSafeInvalidURL(t *testing.T) {
+	if IsSafe("http://a b.com/%zz") {
+		t.Error("invalid url was accepted")
 	}
 }
 
